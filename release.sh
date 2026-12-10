@@ -54,9 +54,16 @@ tag="builds-$(date -u +%Y.%m.%d-%H%M)"
   echo "Patches: $(paste -sd ',' out/piko1.patches.txt | sed 's/,/, /g' 2>/dev/null || echo '-')"
 } > notes.md
 
-# shellcheck disable=SC2086
-gh release create "$tag" -R "$repo" $apks out/state.json --title "Piko clones $(date -u +%Y-%m-%d) — Instagram $VER" \
-  --notes-file notes.md --latest
+# Draft first, then upload the APKs one by one with retries (one call with ~1.5 GB fails with HTTP 500),
+# publish only when everything is uploaded, so Obtainium never sees a half-uploaded release
+retry() { for i in 1 2 3 4 5; do "$@" && return 0; echo "attempt $i failed, retrying in $((i * 20)) s"; sleep $((i * 20)); done; return 1; }
+retry gh release create "$tag" -R "$repo" --draft --title "Piko clones $(date -u +%Y-%m-%d) — Instagram $VER" --notes-file notes.md \
+  || gh release view "$tag" -R "$repo" >/dev/null
+for f in $apks out/state.json; do
+  echo "Uploading $(basename "$f")"
+  retry gh release upload "$tag" -R "$repo" "$f" --clobber || { echo "::error::Upload of $f failed"; gh release delete "$tag" -R "$repo" --yes || true; exit 1; }
+done
+retry gh release edit "$tag" -R "$repo" --draft=false --latest
 echo "Released $tag"
 
 # Old releases take space (150 MB per copy): keep the 2 newest
