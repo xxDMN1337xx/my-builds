@@ -1,1 +1,106 @@
-1
+name: Build Piko clones
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild and publish even if nothing changed
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: piko-clones
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.p.outputs.skip }}
+      ver: ${{ steps.p.outputs.ver }}
+      ptag: ${{ steps.p.outputs.ptag }}
+      copies: ${{ steps.p.outputs.copies }}
+      prev: ${{ steps.p.outputs.prev }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Keep the schedule alive
+        # GitHub turns off scheduled runs in public repos after 60 days without commits
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/enable" || true
+      - name: Check secret
+        env:
+          KP: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          [ -n "$KP" ] || { echo "::error::Secret KEY_PASSWORD is missing (Settings > Secrets and variables > Actions)."; exit 1; }
+      - name: Download Instagram and Piko patches
+        id: p
+        env:
+          FORCE: ${{ inputs.force }}
+        run: bash prepare.sh
+      - uses: actions/upload-artifact@v4
+        if: steps.p.outputs.skip != 'true'
+        with:
+          name: input
+          path: input/
+          retention-days: 1
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        n: ${{ fromJson(needs.prepare.outputs.copies) }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/download-artifact@v4
+        with:
+          name: input
+          path: input
+      - name: Build piko${{ matrix.n }}
+        env:
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          VER: ${{ needs.prepare.outputs.ver }}
+        run: bash build_copy.sh "${{ matrix.n }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: out-${{ matrix.n }}
+          path: out/
+          retention-days: 1
+
+  release:
+    needs: [prepare, build]
+    if: ${{ !cancelled() && needs.prepare.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: out-*
+          path: out
+          merge-multiple: true
+      - name: Publish release
+        env:
+          VER: ${{ needs.prepare.outputs.ver }}
+          PTAG: ${{ needs.prepare.outputs.ptag }}
+          COPY_LIST: ${{ needs.prepare.outputs.copies }}
+          PREV_TAG: ${{ needs.prepare.outputs.prev }}
+        run: bash release.sh
