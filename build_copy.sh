@@ -24,12 +24,14 @@ fi
 
 eval "extra=($EXTRA_ARGS)"
 patch() {
-  java -jar input/tools/morphe.jar patch --patches=input/patches.mpp --continue-on-error \
+  java -jar input/tools/morphe.jar patch --patches=input/patches.mpp --continue-on-error --force \
     -e Clone -O "packageName=$pkg" -O "appName=$APP_NAME $n" "${extra[@]}" \
     --keystore="$ks" --keystore-password="$pw" --keystore-entry-alias=Morphe --keystore-entry-password="$pw" \
     -o "out/$name" "$1" 2>&1 | tee work/patch.log
   return "${PIPESTATUS[0]}"
 }
+# --force: APKPure's build of the same Instagram version can have another versionCode than the one
+# Piko declares; the patches still fit, and the applied/failed check below catches a real mismatch
 patch input/instagram.apk
 
 aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -n1)
