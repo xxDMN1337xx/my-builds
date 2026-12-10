@@ -20,10 +20,15 @@ ptag=$(gh release view -R crimera/piko --json tagName -q .tagName)
 gh release download "$ptag" -R crimera/piko -p '*.mpp' -O patches.mpp --clobber
 out ptag "$ptag"
 
-# Instagram versions supported by Piko, newest first
-vers=$(java -jar tools/morphe.jar list-patches --patches=patches.mpp -p -v -f "$PKG" 2>/dev/null \
-  | awk -v p="$PKG" '/Package name:/ {cur=$3} /^\t\t[0-9]/ && cur==p {gsub(/[ \t]/,""); sub(/:.*/,""); print}' \
-  | sort -urV)
+# Instagram versions supported by Piko, newest first: from patches-list.json of that release,
+# with the patcher's own list as a fallback
+vers=$(curl -fsSL "https://raw.githubusercontent.com/crimera/piko/$ptag/patches-list.json" 2>/dev/null \
+  | jq -r --arg p "$PKG" '[.patches[].compatiblePackages[]? | select(.packageName==$p) | .targets[]?.version] | unique | .[]' \
+  | sort -urV || true)
+if [ -z "$vers" ]; then
+  vers=$(java -jar tools/morphe.jar list-patches --patches=patches.mpp -p -v -f "$PKG" 2>/dev/null \
+    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | sort -urV || true)
+fi
 echo "Piko $ptag supports: ${vers:-any version}"
 
 # Previous release: skip everything if the newest supported version is already built with the same settings
