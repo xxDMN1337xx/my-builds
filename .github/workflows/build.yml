@@ -49,7 +49,7 @@ jobs:
         env:
           FORCE: ${{ inputs.force }}
         run: bash prepare.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.p.outputs.skip != 'true'
         with:
           name: input
@@ -71,7 +71,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: input
           path: input
@@ -80,7 +80,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           VER: ${{ needs.prepare.outputs.ver }}
         run: bash build_copy.sh "${{ matrix.n }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: out-${{ matrix.n }}
           path: out/
@@ -92,7 +92,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: out-*
           path: out
