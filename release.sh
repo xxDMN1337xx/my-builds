@@ -1,97 +1,71 @@
 #!/usr/bin/env bash
-# Picks the newest Instagram version supported by Piko, downloads it once for all copies.
-# Outputs (GITHUB_OUTPUT): skip, ver, ptag, copies (JSON list 1..N), prev (previous release tag).
+# Commits new signing keys, publishes one release with every copy, keeps the 2 newest releases.
 set -euo pipefail
 source ./config.env
-PKG=com.instagram.android
-out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+repo="$GITHUB_REPOSITORY"
 
-copies=$(seq 1 "$COPIES" | jq -s -c .)
-out copies "$copies"
-
-mkdir -p input/tools input/apk
-cd input
-gh release download -R MorpheApp/morphe-desktop -p 'morphe-desktop-*-all.jar' -O tools/morphe.jar
-gh release download -R REAndroid/APKEditor -p 'APKEditor-*.jar' -O tools/apkeditor.jar
-gh release download -R EFForg/apkeep -p 'apkeep-x86_64-unknown-linux-gnu' -O tools/apkeep
-chmod +x tools/apkeep
-
-ptag=$(gh release view -R crimera/piko --json tagName -q .tagName)
-gh release download "$ptag" -R crimera/piko -p '*.mpp' -O patches.mpp --clobber
-out ptag "$ptag"
-
-# Instagram versions supported by Piko, newest first: from patches-list.json of that release,
-# with the patcher's own list as a fallback
-vers=$(curl -fsSL "https://raw.githubusercontent.com/crimera/piko/$ptag/patches-list.json" 2>/dev/null \
-  | jq -r --arg p "$PKG" '[.patches[].compatiblePackages[]? | select(.packageName==$p) | .targets[]?.version] | unique | .[]' \
-  | sort -urV || true)
-if [ -z "$vers" ]; then
-  vers=$(java -jar tools/morphe.jar list-patches --patches=patches.mpp -p -v -f "$PKG" 2>/dev/null \
-    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | sort -urV || true)
-fi
-echo "Piko $ptag supports: ${vers:-any version}"
-
-# Previous release: skip everything if the newest supported version is already built with the same settings
-prev=$(gh release list -R "$GITHUB_REPOSITORY" --json tagName -q '[.[] | select(.tagName | startswith("builds-"))][0].tagName // ""')
-out prev "$prev"
-prev_key=
-if [ -n "$prev" ] && gh release download "$prev" -R "$GITHUB_REPOSITORY" -p state.json -O prev-state.json 2>/dev/null; then
-  prev_key=$(jq -r '.key // empty' prev-state.json)
-fi
-settings="$COPIES|$APP_NAME|$PKG_PREFIX|$EXTRA_ARGS"
-newest=$(head -n1 <<<"$vers")
-if [ -n "$newest" ] && [ "$prev_key" = "$newest|$ptag|$settings" ] && [ "${FORCE:-false}" != true ]; then
-  echo "Instagram $newest + Piko $ptag already released in $prev, nothing to do"
-  out skip true
-  exit 0
+# New keys must be saved before anything else: without them the copies can't be updated later
+if ls out/keys/*.enc >/dev/null 2>&1; then
+  mkdir -p keys
+  cp out/keys/*.enc keys/
+  git config user.name "github-actions"
+  git config user.email "github-actions@users.noreply.github.com"
+  git add keys/*.enc
+  git commit -m "Add signing keys: $(cd out/keys && ls | sed 's/.p12.enc//' | tr '\n' ' ')"
+  git push
 fi
 
-# Get an arm64-v8a Instagram APK for the newest supported version.
-# 1) your own file in the release "apk-input" of this repo (any .apk/.apkm/.xapk/.apks with the version in its name),
-# 2) APKPure. APKPure sometimes serves armeabi-v7a even when arm64 is asked - such a file is rejected.
-to_apk() {  # $1 = downloaded file -> instagram.apk (merges split bundles)
-  case $1 in
-    *.apk) cp "$1" instagram.apk ;;
-    *) java -jar tools/apkeditor.jar m -i "$1" -o instagram.apk -f >/dev/null ;;
-  esac
-}
-is_arm64() {
-  local libs
-  libs=$(unzip -l instagram.apk | grep -oE 'lib/[^/]+/' | sort -u | tr '\n' ' ')
-  java -jar tools/apkeditor.jar info -i instagram.apk 2>/dev/null | grep -iE "versioncode" || true
-  echo "  native libs: ${libs:-none}"
-  case "$libs" in *arm64-v8a*) return 0 ;; *) return 1 ;; esac
-}
-ver=
-for v in ${vers:-latest}; do
-  [ "$v" = latest ] && a=$PKG || a=$PKG@$v
-  rm -rf apk instagram.apk; mkdir -p apk
-  if [ "$v" != latest ] && gh release download apk-input -R "$GITHUB_REPOSITORY" -p "*${v}*" -D apk 2>/dev/null; then
-    f=$(ls apk/* | head -n1)
-    echo "Using your file from release apk-input: $(basename "$f")"
-    to_apk "$f"
-    if is_arm64; then ver=$v; break; fi
-    echo "::warning::$(basename "$f") in apk-input is not arm64-v8a, ignored"
-    rm -rf apk instagram.apk; mkdir -p apk
-  fi
-  tools/apkeep -a "$a" -d apk-pure -o "acknowledge_dangers=true,arch=arm64-v8a" apk || true
-  f=$(ls apk/* 2>/dev/null | head -n1) || true
-  if [ -z "$f" ]; then echo "$a not available on APKPure, trying older"; continue; fi
-  to_apk "$f"
-  if is_arm64; then
-    ver=$v
-    [ "$ver" = latest ] && ver=$(basename "$f" | sed -E 's/^[^@]+@([^@]+)(@.*)?\.[a-z]+$/\1/')
-    break
-  fi
-  echo "::warning::APKPure gave a non-arm64 build of $a, trying older"
+list=$(jq -r '.[]' <<<"$COPY_LIST")
+# A copy that failed this run is taken from the previous release, so every copy stays downloadable
+for n in $list; do
+  ls out/piko$n-*.apk >/dev/null 2>&1 && continue
+  [ -n "${PREV_TAG:-}" ] && gh release download "$PREV_TAG" -R "$repo" -p "piko$n-*.apk" -D out 2>/dev/null || true
 done
-rm -rf apk
-if [ -z "$ver" ]; then
-  echo "::error::No arm64-v8a Instagram build for Piko $ptag (${vers:-latest}). Download the arm64-v8a APK from APKMirror and upload it to the release 'apk-input' of this repo (keep the version in the file name), then run again."
-  exit 1
-fi
-echo "Instagram $ver (arm64-v8a) ready"
-echo "$ver|$ptag|$settings" > key.txt
-out ver "$ver"
-out skip false
-echo "Instagram $ver ready, Piko $ptag, copies: $COPIES"
+apks=$(ls out/*.apk 2>/dev/null || true)
+[ -n "$apks" ] || { echo "::error::No copy was built"; exit 1; }
+missing=$(for n in $list; do [ -f "out/piko$n-$VER.apk" ] || echo -n "piko$n "; done)
+ls out/piko*-"$VER".apk >/dev/null 2>&1 || { echo "::error::No copy was built this run, nothing to publish"; exit 1; }
+
+# Same key format as prepare.sh; "incomplete" makes the next run rebuild
+key="$VER|$PTAG|$COPIES|$APP_NAME|$PKG_PREFIX|$EXTRA_ARGS"
+[ -z "$missing" ] || key=incomplete
+jq -n --arg key "$key" --arg ver "$VER" --arg ptag "$PTAG" '{key:$key, ver:$ver, ptag:$ptag}' > out/state.json
+
+obtainium() { # $1 = n
+  local s a
+  s=$(jq -c -n --arg re "^piko$1-.*\\.apk\$" '{apkFilterRegEx:$re, versionDetection:false, autoApkFilterByArch:false}')
+  a=$(jq -c -n --arg id "$PKG_PREFIX$1" --arg url "https://github.com/$repo" --arg name "$APP_NAME $1" \
+        --arg s "$s" '{id:$id, url:$url, author:"piko-clones", name:$name, additionalSettings:$s}')
+  echo "https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/$(jq -rn --arg a "$a" '$a|@uri')"
+}
+
+tag="builds-$(date -u +%Y.%m.%d-%H%M)"
+{
+  echo "Instagram **$VER**, Piko [$PTAG](https://github.com/crimera/piko/releases/tag/$PTAG)"
+  echo
+  [ -z "$missing" ] || echo -e "**Not rebuilt this run (older build kept):** $missing\n"
+  echo
+  echo "| Copy | Package | Obtainium |"
+  echo "|---|---|---|"
+  for n in $list; do
+    echo "| $APP_NAME $n | \`$PKG_PREFIX$n\` | [add]($(obtainium "$n")) |"
+  done
+  echo
+  echo "Patches: $(paste -sd ',' out/piko1.patches.txt | sed 's/,/, /g' 2>/dev/null || echo '-')"
+} > notes.md
+
+# Draft first, then upload the APKs one by one with retries (one call with ~1.5 GB fails with HTTP 500),
+# publish only when everything is uploaded, so Obtainium never sees a half-uploaded release
+retry() { for i in 1 2 3 4 5; do "$@" && return 0; echo "attempt $i failed, retrying in $((i * 20)) s"; sleep $((i * 20)); done; return 1; }
+retry gh release create "$tag" -R "$repo" --draft --title "Piko clones $(date -u +%Y-%m-%d) — Instagram $VER" --notes-file notes.md \
+  || gh release view "$tag" -R "$repo" >/dev/null
+for f in $apks out/state.json; do
+  echo "Uploading $(basename "$f")"
+  retry gh release upload "$tag" -R "$repo" "$f" --clobber || { echo "::error::Upload of $f failed"; gh release delete "$tag" -R "$repo" --yes || true; exit 1; }
+done
+retry gh release edit "$tag" -R "$repo" --draft=false --latest
+echo "Released $tag"
+
+# Old releases take space (150 MB per copy): keep the 2 newest
+gh release list -R "$repo" --json tagName -q '[.[] | select(.tagName | startswith("builds-"))][2:][].tagName' |
+  while read -r old; do gh release delete "$old" -R "$repo" --yes --cleanup-tag; done
