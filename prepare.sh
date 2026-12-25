@@ -51,8 +51,8 @@ ver=
 for v in ${vers:-latest}; do
   [ "$v" = latest ] && a=$PKG || a=$PKG@$v
   rm -f apk/*
+  # arm64-v8a only: other builds (armeabi-v7a, other variants) have different code and Piko fingerprints fail
   tools/apkeep -a "$a" -d apk-pure -o "acknowledge_dangers=true,arch=arm64-v8a" apk || true
-  ls apk/* >/dev/null 2>&1 || tools/apkeep -a "$a" -d apk-pure -o acknowledge_dangers=true apk || true
   if ls apk/* >/dev/null 2>&1; then ver=$v; break; fi
   echo "$a not available, trying older"
 done
@@ -68,6 +68,14 @@ case $f in
   *) java -jar tools/apkeditor.jar m -i "$f" -o instagram.apk ;;
 esac
 rm -rf apk
+# Show what was really downloaded: version code and native libs (must be arm64-v8a)
+java -jar tools/apkeditor.jar info -i instagram.apk 2>/dev/null | grep -iE "package|version" || true
+libs=$(unzip -l instagram.apk | grep -oE 'lib/[^/]+/' | sort -u | tr '\n' ' ')
+echo "Native libs in APK: ${libs:-none}"
+case "$libs" in
+  *arm64-v8a*) ;;
+  *) echo "::error::Downloaded Instagram $ver is not an arm64-v8a build (libs: ${libs:-none}); Piko patches will not match"; exit 1 ;;
+esac
 echo "$ver|$ptag|$settings" > key.txt
 out ver "$ver"
 out skip false
