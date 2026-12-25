@@ -48,7 +48,8 @@ fi
 
 # Get an arm64-v8a Instagram APK for the newest supported version.
 # 1) your own file in the release "apk-input" of this repo (any .apk/.apkm/.xapk/.apks with the version in its name),
-# 2) APKPure. APKPure sometimes serves armeabi-v7a even when arm64 is asked - such a file is rejected.
+# 2) APKPure arm64-v8a variant picked by apkpure.py, 3) APKMirror, 4) apkeep (APKPure, first variant - can be armeabi-v7a, then rejected).
+APKMIRROR=https://www.apkmirror.com/apk/instagram/instagram-instagram
 to_apk() {  # $1 = downloaded file -> instagram.apk (merges split bundles)
   case $1 in
     *.apk) cp "$1" instagram.apk ;;
@@ -74,6 +75,17 @@ for v in ${vers:-latest}; do
     echo "::warning::$(basename "$f") in apk-input is not arm64-v8a, ignored"
     rm -rf apk instagram.apk; mkdir -p apk
   fi
+  if [ "$v" != latest ] && f=$(python3 ../apkpure.py "$PKG" "$v" "apk/instagram-$v.xapk"); then
+    to_apk "$f"
+    if is_arm64; then ver=$v; break; fi
+    rm -rf apk instagram.apk; mkdir -p apk
+  fi
+  if [ "$v" != latest ] && f=$(python3 ../apkmirror.py "$APKMIRROR/instagram-${v//./-}-release/" "apk/instagram-$v"); then
+    to_apk "$f"
+    if is_arm64; then ver=$v; break; fi
+    echo "::warning::APKMirror file is not arm64-v8a, ignored"
+    rm -rf apk instagram.apk; mkdir -p apk
+  fi
   tools/apkeep -a "$a" -d apk-pure -o "acknowledge_dangers=true,arch=arm64-v8a" apk || true
   f=$(ls apk/* 2>/dev/null | head -n1) || true
   if [ -z "$f" ]; then echo "$a not available on APKPure, trying older"; continue; fi
@@ -87,7 +99,7 @@ for v in ${vers:-latest}; do
 done
 rm -rf apk
 if [ -z "$ver" ]; then
-  echo "::error::No arm64-v8a Instagram build for Piko $ptag (${vers:-latest}). Download the arm64-v8a APK from APKMirror and upload it to the release 'apk-input' of this repo (keep the version in the file name), then run again."
+  echo "::error::No arm64-v8a Instagram build for Piko $ptag (${vers:-latest}) on APKMirror or APKPure. Download the arm64-v8a APK from APKMirror and upload it to the release 'apk-input' of this repo (keep the version in the file name), then run again."
   exit 1
 fi
 echo "Instagram $ver (arm64-v8a) ready"
