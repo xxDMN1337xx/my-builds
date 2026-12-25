@@ -46,36 +46,51 @@ if [ -n "$newest" ] && [ "$prev_key" = "$newest|$ptag|$settings" ] && [ "${FORCE
   exit 0
 fi
 
-# Download the newest supported version that APKPure has
+# Get an arm64-v8a Instagram APK for the newest supported version.
+# 1) your own file in the release "apk-input" of this repo (any .apk/.apkm/.xapk/.apks with the version in its name),
+# 2) APKPure. APKPure sometimes serves armeabi-v7a even when arm64 is asked - such a file is rejected.
+to_apk() {  # $1 = downloaded file -> instagram.apk (merges split bundles)
+  case $1 in
+    *.apk) cp "$1" instagram.apk ;;
+    *) java -jar tools/apkeditor.jar m -i "$1" -o instagram.apk -f >/dev/null ;;
+  esac
+}
+is_arm64() {
+  local libs
+  libs=$(unzip -l instagram.apk | grep -oE 'lib/[^/]+/' | sort -u | tr '\n' ' ')
+  java -jar tools/apkeditor.jar info -i instagram.apk 2>/dev/null | grep -iE "versioncode" || true
+  echo "  native libs: ${libs:-none}"
+  case "$libs" in *arm64-v8a*) return 0 ;; *) return 1 ;; esac
+}
 ver=
 for v in ${vers:-latest}; do
   [ "$v" = latest ] && a=$PKG || a=$PKG@$v
-  rm -f apk/*
-  # arm64-v8a only: other builds (armeabi-v7a, other variants) have different code and Piko fingerprints fail
+  rm -rf apk instagram.apk; mkdir -p apk
+  if [ "$v" != latest ] && gh release download apk-input -R "$GITHUB_REPOSITORY" -p "*${v}*" -D apk 2>/dev/null; then
+    f=$(ls apk/* | head -n1)
+    echo "Using your file from release apk-input: $(basename "$f")"
+    to_apk "$f"
+    if is_arm64; then ver=$v; break; fi
+    echo "::warning::$(basename "$f") in apk-input is not arm64-v8a, ignored"
+    rm -rf apk instagram.apk; mkdir -p apk
+  fi
   tools/apkeep -a "$a" -d apk-pure -o "acknowledge_dangers=true,arch=arm64-v8a" apk || true
-  if ls apk/* >/dev/null 2>&1; then ver=$v; break; fi
-  echo "$a not available, trying older"
+  f=$(ls apk/* 2>/dev/null | head -n1) || true
+  if [ -z "$f" ]; then echo "$a not available on APKPure, trying older"; continue; fi
+  to_apk "$f"
+  if is_arm64; then
+    ver=$v
+    [ "$ver" = latest ] && ver=$(basename "$f" | sed -E 's/^[^@]+@([^@]+)(@.*)?\.[a-z]+$/\1/')
+    break
+  fi
+  echo "::warning::APKPure gave a non-arm64 build of $a, trying older"
 done
-f=$(ls apk/* 2>/dev/null | head -n1) || true
-[ -n "$f" ] || { echo "::error::No Piko-supported Instagram version could be downloaded"; exit 1; }
-if [ "$ver" = latest ]; then
-  ver=$(basename "$f" | sed -E 's/^[^@]+@([^@]+)(@.*)?\.[a-z]+$/\1/')
-fi
-
-# One plain APK for every copy (APKPure often serves split bundles)
-case $f in
-  *.apk) mv "$f" instagram.apk ;;
-  *) java -jar tools/apkeditor.jar m -i "$f" -o instagram.apk ;;
-esac
 rm -rf apk
-# Show what was really downloaded: version code and native libs (must be arm64-v8a)
-java -jar tools/apkeditor.jar info -i instagram.apk 2>/dev/null | grep -iE "package|version" || true
-libs=$(unzip -l instagram.apk | grep -oE 'lib/[^/]+/' | sort -u | tr '\n' ' ')
-echo "Native libs in APK: ${libs:-none}"
-case "$libs" in
-  *arm64-v8a*) ;;
-  *) echo "::error::Downloaded Instagram $ver is not an arm64-v8a build (libs: ${libs:-none}); Piko patches will not match"; exit 1 ;;
-esac
+if [ -z "$ver" ]; then
+  echo "::error::No arm64-v8a Instagram build for Piko $ptag (${vers:-latest}). Download the arm64-v8a APK from APKMirror and upload it to the release 'apk-input' of this repo (keep the version in the file name), then run again."
+  exit 1
+fi
+echo "Instagram $ver (arm64-v8a) ready"
 echo "$ver|$ptag|$settings" > key.txt
 out ver "$ver"
 out skip false
