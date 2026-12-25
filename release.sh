@@ -68,4 +68,7 @@ echo "Released $tag"
 
 # Old releases take space (150 MB per copy): keep the 2 newest
 gh release list -R "$repo" --json tagName -q '[.[] | select(.tagName | startswith("builds-"))][2:][].tagName' |
-  while read -r old; do gh release delete "$old" -R "$repo" --yes --cleanup-tag; done
+  while read -r old; do
+    # drafts have no git tag: --cleanup-tag fails on them, so retry without it and never fail the run here
+    gh release delete "$old" -R "$repo" --yes --cleanup-tag 2>/dev/null || gh release delete "$old" -R "$repo" --yes 2>/dev/null || true
+  done
