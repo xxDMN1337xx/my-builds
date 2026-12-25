@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 # Downloads an arm64-v8a build of one app version from APKMirror (the way j-hc/revanced-magisk-module does it).
 # Usage: apkmirror.py <release page url> <output path without extension>  -> prints the saved file
-import html, http.cookiejar, re, sys, urllib.request
+import html, os, re, subprocess, sys, tempfile
 
 BASE = "https://www.apkmirror.com"
 UA = "Mozilla/5.0 (X11; Linux x86_64; rv:108.0) Gecko/20100101 Firefox/108.0"
 ARCH = r"arm64-v8a \+ armeabi-v7a|arm64-v8a|armeabi-v7a|x86_64|x86|universal|noarch"
 GOOD = ("arm64-v8a", "arm64-v8a + armeabi-v7a", "universal", "noarch")
 
-opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+JAR = os.path.join(tempfile.gettempdir(), "apkmirror-cookies.txt")
 
 
 def get(url, ref=None):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.5", **({"Referer": ref} if ref else {})})
-    with opener.open(req, timeout=120) as r:
-        return r.read()
+    cmd = ["curl", "-fsSL", "--retry", "1", "--connect-timeout", "20", "-c", JAR, "-b", JAR,
+           "-H", f"User-Agent: {UA}", *(["-H", f"Referer: {ref}"] if ref else []), url]
+    r = subprocess.run(cmd, capture_output=True)
+    if r.returncode:
+        raise RuntimeError(r.stderr.decode(errors="replace").strip() or f"curl exit {r.returncode}")
+    return r.stdout
 
 
 def text(chunk):
